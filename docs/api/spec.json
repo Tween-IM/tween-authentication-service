@@ -2399,6 +2399,76 @@
         }
       }
     },
+    "/api/admin/v1/users/{id}/contact": {
+      "get": {
+        "tags": [
+          "user"
+        ],
+        "summary": "Get a user's verified email addresses and phone number",
+        "operationId": "getUserContact",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "title": "The ID of the resource",
+              "$ref": "#/components/schemas/ULID"
+            },
+            "style": "simple"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The user's verified contact details",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SingleResponse_for_UserContact"
+                },
+                "example": {
+                  "data": {
+                    "type": "user-contact",
+                    "id": "01040G2081040G2081040G2081",
+                    "attributes": {
+                      "username": "alice",
+                      "emails": [
+                        "alice@example.com"
+                      ],
+                      "phone_number": "+2348012345678",
+                      "phone_verified_at": "1970-01-01T00:00:00Z"
+                    },
+                    "links": {
+                      "self": "/api/admin/v1/users/01040G2081040G2081040G2081"
+                    }
+                  },
+                  "links": {
+                    "self": "/api/admin/v1/users/01040G2081040G2081040G2081"
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "User was not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                },
+                "example": {
+                  "errors": [
+                    {
+                      "title": "User ID 00000000000000000000000000 not found"
+                    }
+                  ]
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/admin/v1/users/{id}/set-password": {
       "post": {
         "tags": [
@@ -6713,6 +6783,109 @@
         "required": [
           "data",
           "links"
+        ]
+      },
+      "SingleResponse_for_UserContact": {
+        "description": "A top-level response with a single resource",
+        "type": "object",
+        "properties": {
+          "data": {
+            "$ref": "#/components/schemas/SingleResource_for_UserContact"
+          },
+          "links": {
+            "$ref": "#/components/schemas/SelfLinks"
+          }
+        },
+        "required": [
+          "data",
+          "links"
+        ]
+      },
+      "SingleResource_for_UserContact": {
+        "description": "A single resource, with its type, ID, attributes and related links",
+        "type": "object",
+        "properties": {
+          "type": {
+            "description": "The type of the resource",
+            "type": "string"
+          },
+          "id": {
+            "description": "The ID of the resource",
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/ULID"
+              }
+            ]
+          },
+          "attributes": {
+            "description": "The attributes of the resource",
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/UserContact"
+              }
+            ]
+          },
+          "links": {
+            "description": "Related links",
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/SelfLinks"
+              }
+            ]
+          },
+          "meta": {
+            "description": "Metadata about the resource",
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SingleResourceMeta"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "type",
+          "id",
+          "attributes",
+          "links"
+        ]
+      },
+      "UserContact": {
+        "description": "The verified ways to reach a user: every confirmed email address and the\nphone number proved by SMS code. Other services mirror these instead of\naccepting contact details from their own clients.",
+        "type": "object",
+        "properties": {
+          "username": {
+            "description": "The Matrix localpart of the user",
+            "type": "string"
+          },
+          "emails": {
+            "description": "Confirmed email addresses, oldest first",
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "phone_number": {
+            "description": "The phone number proved by code, in E.164, if any",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "phone_verified_at": {
+            "description": "When the phone number was proved",
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          }
+        },
+        "required": [
+          "username",
+          "emails"
         ]
       },
       "SetUserPasswordRequest": {

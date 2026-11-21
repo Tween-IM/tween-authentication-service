@@ -172,6 +172,48 @@ impl UserEmail {
     }
 }
 
+/// The verified ways to reach a user: every confirmed email address and the
+/// phone number proved by SMS code. Other services mirror these instead of
+/// accepting contact details from their own clients.
+#[derive(Serialize, JsonSchema)]
+pub struct UserContact {
+    #[serde(skip)]
+    pub id: Ulid,
+
+    /// The Matrix localpart of the user
+    pub username: String,
+
+    /// Confirmed email addresses, oldest first
+    pub emails: Vec<String>,
+
+    /// The phone number proved by code, in E.164, if any
+    pub phone_number: Option<String>,
+
+    /// When the phone number was proved
+    pub phone_verified_at: Option<DateTime<Utc>>,
+}
+
+impl Resource for UserContact {
+    const KIND: &'static str = "user-contact";
+    const PATH: &'static str = "/api/admin/v1/users";
+
+    fn id(&self) -> Ulid {
+        self.id
+    }
+}
+
+impl UserContact {
+    pub fn samples() -> [Self; 1] {
+        [Self {
+            id: Ulid::from_bytes([0x01; 16]),
+            username: "alice".to_owned(),
+            emails: vec!["alice@example.com".to_owned()],
+            phone_number: Some("+2348012345678".to_owned()),
+            phone_verified_at: Some(DateTime::default()),
+        }]
+    }
+}
+
 /// A compatibility session for legacy clients
 #[derive(Serialize, JsonSchema)]
 pub struct CompatSession {

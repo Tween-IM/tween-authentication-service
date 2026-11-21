@@ -4,7 +4,8 @@ use axum::{
     http::StatusCode,
     response::{IntoResponse, Redirect},
 };
-use axum_extra::extract::Query;
+use axum_extra::{extract::Query, typed_header::TypedHeader};
+use headers::{Authorization, authorization::Bearer};
 use mas_data_model::{BoxClock, BoxRng, UlidExt as _};
 use mas_tasks::convert::ConvertClient;
 use rand::{Rng as _, distributions::Uniform};
@@ -135,7 +136,9 @@ pub async fn submit_token(
             ),
         );
     }
-    let result = sqlx::query("UPDATE matrix_msisdn_validations SET validated_at=now() WHERE sid=$1 AND client_secret_hash=$2 AND token_hash=$3 AND validated_at IS NULL AND expires_at>now()")
+    // The code must be entered within five minutes; once proved, the number
+    // can be claimed for an hour, long enough to finish creating an account.
+    let result = sqlx::query("UPDATE matrix_msisdn_validations SET validated_at=now(), expires_at=now()+interval '1 hour' WHERE sid=$1 AND client_secret_hash=$2 AND token_hash=$3 AND validated_at IS NULL AND expires_at>now()")
         .bind(input.sid).bind(sha256(&input.client_secret)).bind(sha256(&input.token)).execute(&pool).await;
     match result {
         Ok(r) if r.rows_affected() == 1 => {
@@ -327,58 +330,344 @@ mod tests {
 
 /// Attach a proved number to the account that proved it.
 ///
-/// The code is verified before the account exists, so the number is claimed
-/// after: the validation row is the proof, and this consumes it. One statement
-/// so that two claims of the same number cannot both succeed — the unique
-/// constraint on `user_phones` decides.
+/// Attach the number proved in `sid` to the signed-in account.
+///
+/// The account comes from the bearer token, never from the request body, so
+/// nobody can attach a number to someone else. An account has one number:
+/// claiming a new one replaces the old. The validation row is consumed in the
+/// same transaction so a proved code cannot be replayed. The unique
+/// constraint on `user_phones` still decides two simultaneous claims.
 #[derive(Debug, Deserialize)]
 pub struct Claim {
     sid: String,
     client_secret: String,
-    user_id: String,
+    /// Accepted for older clients; it must name the signed-in account.
+    #[serde(default)]
+    user_id: Option<String>,
 }
 
-/// Claim the number validated in `sid` for `user_id`
-pub async fn claim(State(pool): State<PgPool>, Json(input): Json<Claim>) -> impl IntoResponse {
-    let claimed = sqlx::query_scalar::<_, String>(
-        "INSERT INTO user_phones (user_phone_id, user_id, phone_number, created_at)
-         SELECT gen_random_uuid(), $1::uuid, phone_number, now()
-           FROM matrix_msisdn_validations
-          WHERE sid = $2 AND client_secret_hash = $3
-            AND validated_at IS NOT NULL AND expires_at > now()
-         ON CONFLICT (phone_number) DO NOTHING
-         RETURNING phone_number",
+fn claim_error(status: StatusCode, error: &str) -> axum::response::Response {
+    (
+        status,
+        Json(serde_json::json!({"success": false, "error": error})),
     )
-    .bind(&input.user_id)
-    .bind(&input.sid)
-    .bind(sha256(&input.client_secret))
-    .fetch_optional(&pool)
+        .into_response()
+}
+
+/// Resolve the account behind a compat or OAuth 2.0 access token.
+async fn token_owner(
+    repo: &mut mas_storage_pg::PgRepository,
+    clock: &BoxClock,
+    token: &str,
+) -> Result<Option<mas_data_model::User>, mas_storage_pg::DatabaseError> {
+    use mas_data_model::{Clock as _, TokenType};
+    use mas_storage::{
+        RepositoryAccess as _,
+        compat::{CompatAccessTokenRepository as _, CompatSessionRepository as _},
+        oauth2::{OAuth2AccessTokenRepository as _, OAuth2SessionRepository as _},
+        user::UserRepository as _,
+    };
+
+    let now = clock.now();
+    let user_id = match TokenType::check(token) {
+        Ok(TokenType::CompatAccessToken) => {
+            let Some(token) = repo
+                .compat_access_token()
+                .find_by_token(token)
+                .await?
+                .filter(|t| t.is_valid(now))
+            else {
+                return Ok(None);
+            };
+            repo.compat_session()
+                .lookup(token.session_id)
+                .await?
+                .filter(|s| s.is_valid())
+                .map(|s| s.user_id)
+        }
+        Ok(TokenType::AccessToken) => {
+            let Some(token) = repo
+                .oauth2_access_token()
+                .find_by_token(token)
+                .await?
+                .filter(|t| t.is_valid(now))
+            else {
+                return Ok(None);
+            };
+            repo.oauth2_session()
+                .lookup(token.session_id)
+                .await?
+                .filter(|s| s.is_valid())
+                .and_then(|s| s.user_id)
+        }
+        _ => None,
+    };
+    let Some(user_id) = user_id else {
+        return Ok(None);
+    };
+    Ok(repo
+        .user()
+        .lookup(user_id)
+        .await?
+        .filter(mas_data_model::User::is_valid))
+}
+
+/// Claim the number validated in `sid` for the signed-in account
+pub async fn claim(
+    State(pool): State<PgPool>,
+    clock: BoxClock,
+    mut rng: BoxRng,
+    authorization: Option<TypedHeader<Authorization<Bearer>>>,
+    Json(input): Json<Claim>,
+) -> impl IntoResponse {
+    use mas_storage::{
+        RepositoryAccess as _, RepositoryTransaction as _, user::UserPhoneRepository as _,
+    };
+
+    let Some(TypedHeader(authorization)) = authorization else {
+        return claim_error(StatusCode::UNAUTHORIZED, "Sign in to add a phone number");
+    };
+    let result = async {
+        let mut repo = mas_storage_pg::PgRepository::from_pool(&pool).await?;
+        let Some(user) = token_owner(&mut repo, &clock, authorization.token()).await? else {
+            return Ok::<_, mas_storage_pg::DatabaseError>(Err((
+                StatusCode::UNAUTHORIZED,
+                "Invalid access token",
+            )));
+        };
+        if let Some(claimed) = input.user_id.as_deref() {
+            let localpart = claimed
+                .strip_prefix('@')
+                .and_then(|id| id.split(':').next())
+                .unwrap_or(claimed);
+            if localpart != user.username && claimed != user.id.to_string() {
+                return Ok(Err((
+                    StatusCode::FORBIDDEN,
+                    "The number can only be added to your own account",
+                )));
+            }
+        }
+
+        // Consume the proof: one validated, unexpired row, used once.
+        let phone_number = sqlx::query_scalar::<_, String>(
+            "DELETE FROM matrix_msisdn_validations
+              WHERE sid = $1 AND client_secret_hash = $2
+                AND validated_at IS NOT NULL AND expires_at > now()
+          RETURNING phone_number",
+        )
+        .bind(&input.sid)
+        .bind(sha256(&input.client_secret))
+        .fetch_optional(&mut **repo)
+        .await?;
+        let Some(phone_number) = phone_number else {
+            return Ok(Err((
+                StatusCode::BAD_REQUEST,
+                "The code was not confirmed, or it expired. Request a new one.",
+            )));
+        };
+
+        if let Some(existing) = repo
+            .user_phone()
+            .find_by_phone_number(&phone_number)
+            .await?
+        {
+            if existing.user_id != user.id {
+                return Ok(Err((
+                    StatusCode::CONFLICT,
+                    "Another account already uses this number",
+                )));
+            }
+        } else {
+            let previous = repo.user_phone().all(&user).await?;
+            for old in previous {
+                repo.user_phone().remove(old).await?;
+            }
+            repo.user_phone()
+                .add(&mut rng, &clock, &user, phone_number.clone())
+                .await?;
+        }
+        Box::new(repo).save().await?;
+        Ok(Ok(phone_number))
+    }
     .await;
 
-    match claimed {
-        Ok(Some(phone_number)) => (
+    match result {
+        Ok(Ok(phone_number)) => (
             StatusCode::OK,
             Json(serde_json::json!({"success": true, "phone_number": phone_number})),
         )
             .into_response(),
-        Ok(None) => (
-            StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({
-                "success": false,
-                "error": "The number was not verified, or another account already has it",
-            })),
-        )
-            .into_response(),
+        Ok(Err((status, error))) => claim_error(status, error),
         Err(error) => {
             tracing::error!(
                 error = &error as &dyn std::error::Error,
                 "claiming a phone number failed"
             );
-            (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                Json(serde_json::json!({"success": false, "error": "Internal error"})),
-            )
-                .into_response()
+            claim_error(StatusCode::INTERNAL_SERVER_ERROR, "Internal error")
         }
+    }
+}
+
+#[cfg(test)]
+mod claim_tests {
+    use axum::{Json, extract::State, response::IntoResponse};
+    use axum_extra::typed_header::TypedHeader;
+    use headers::Authorization;
+    use hyper::StatusCode;
+    use mas_data_model::{Device, TokenType};
+    use mas_storage::{
+        RepositoryAccess as _,
+        compat::{CompatAccessTokenRepository as _, CompatSessionRepository as _},
+        user::{UserPhoneRepository as _, UserRepository as _},
+    };
+    use sqlx::PgPool;
+
+    use super::{Claim, claim, sha256};
+    use crate::test_utils::{TestState, setup};
+
+    async fn validated(pool: &PgPool, sid: &str, secret: &str, phone: &str) {
+        sqlx::query(
+            "INSERT INTO matrix_msisdn_validations
+               (sid, client_secret_hash, phone_number, token_hash, expires_at, validated_at)
+             VALUES ($1, $2, $3, $4, now() + interval '5 minutes', now())",
+        )
+        .bind(sid)
+        .bind(sha256(secret))
+        .bind(phone)
+        .bind(sha256("123456"))
+        .execute(pool)
+        .await
+        .unwrap();
+    }
+
+    /// A user with a compat access token, as the app holds after login.
+    async fn signed_in(state: &mut TestState, username: &str) -> (mas_data_model::User, String) {
+        let mut rng = state.rng();
+        let mut repo = state.repository().await.unwrap();
+        let user = repo
+            .user()
+            .add(&mut rng, &state.clock, username.to_owned())
+            .await
+            .unwrap();
+        let device = Device::generate(&mut rng);
+        let session = repo
+            .compat_session()
+            .add(&mut rng, &state.clock, &user, device, None, false, None)
+            .await
+            .unwrap();
+        let token = TokenType::CompatAccessToken.generate(&mut rng);
+        repo.compat_access_token()
+            .add(&mut rng, &state.clock, &session, token.clone(), None)
+            .await
+            .unwrap();
+        repo.save().await.unwrap();
+        (user, token)
+    }
+
+    async fn call(
+        state: &TestState,
+        pool: &PgPool,
+        token: Option<&str>,
+        sid: &str,
+        secret: &str,
+        user_id: Option<&str>,
+    ) -> StatusCode {
+        claim(
+            State(pool.clone()),
+            Box::new(state.clock.clone()),
+            Box::new(state.rng()),
+            token.map(|t| TypedHeader(Authorization::bearer(t).unwrap())),
+            Json(Claim {
+                sid: sid.to_owned(),
+                client_secret: secret.to_owned(),
+                user_id: user_id.map(str::to_owned),
+            }),
+        )
+        .await
+        .into_response()
+        .status()
+    }
+
+    #[sqlx::test(migrator = "mas_storage_pg::MIGRATOR")]
+    async fn claims_need_the_owner_and_replace_the_old_number(pool: PgPool) {
+        setup();
+        let mut state = TestState::from_pool(pool.clone()).await.unwrap();
+        let (alice, token) = signed_in(&mut state, "alice").await;
+
+        validated(&pool, "s1", "secret", "+2348010000001").await;
+        assert_eq!(
+            call(&state, &pool, None, "s1", "secret", None).await,
+            StatusCode::UNAUTHORIZED
+        );
+        assert_eq!(
+            call(
+                &state,
+                &pool,
+                Some(&token),
+                "s1",
+                "secret",
+                Some("@bob:tween.im")
+            )
+            .await,
+            StatusCode::FORBIDDEN
+        );
+        assert_eq!(
+            call(
+                &state,
+                &pool,
+                Some(&token),
+                "s1",
+                "secret",
+                Some("@alice:tween.im")
+            )
+            .await,
+            StatusCode::OK
+        );
+        // The proof is consumed.
+        assert_eq!(
+            call(&state, &pool, Some(&token), "s1", "secret", None).await,
+            StatusCode::BAD_REQUEST
+        );
+
+        validated(&pool, "s2", "secret", "+2348010000002").await;
+        assert_eq!(
+            call(&state, &pool, Some(&token), "s2", "secret", None).await,
+            StatusCode::OK
+        );
+        let mut repo = state.repository().await.unwrap();
+        let phones = repo.user_phone().all(&alice).await.unwrap();
+        assert_eq!(phones.len(), 1);
+        assert_eq!(phones[0].phone_number, "+2348010000002");
+    }
+
+    #[sqlx::test(migrator = "mas_storage_pg::MIGRATOR")]
+    async fn a_number_stays_with_its_owner(pool: PgPool) {
+        setup();
+        let mut state = TestState::from_pool(pool.clone()).await.unwrap();
+        let (_, alice) = signed_in(&mut state, "alice").await;
+        let (_, bob) = signed_in(&mut state, "bob").await;
+
+        validated(&pool, "a", "secret", "+2348010000003").await;
+        assert_eq!(
+            call(&state, &pool, Some(&alice), "a", "secret", None).await,
+            StatusCode::OK
+        );
+        validated(&pool, "b", "secret", "+2348010000003").await;
+        assert_eq!(
+            call(&state, &pool, Some(&bob), "b", "secret", None).await,
+            StatusCode::CONFLICT
+        );
+    }
+
+    #[sqlx::test(migrator = "mas_storage_pg::MIGRATOR")]
+    async fn a_wrong_secret_proves_nothing(pool: PgPool) {
+        setup();
+        let mut state = TestState::from_pool(pool.clone()).await.unwrap();
+        let (_, token) = signed_in(&mut state, "alice").await;
+        validated(&pool, "s", "secret", "+2348010000004").await;
+        assert_eq!(
+            call(&state, &pool, Some(&token), "s", "guess", None).await,
+            StatusCode::BAD_REQUEST
+        );
     }
 }

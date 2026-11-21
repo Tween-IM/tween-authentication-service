@@ -148,6 +148,10 @@ where
             get_with(self::users::get, self::users::get_doc),
         )
         .api_route(
+            "/users/{id}/contact",
+            get_with(self::users::contact, self::users::contact_doc),
+        )
+        .api_route(
             "/users/{id}/set-password",
             post_with(self::users::set_password, self::users::set_password_doc),
         )
