@@ -27,6 +27,7 @@ mod email;
 mod matrix;
 mod new_queue;
 mod recovery;
+pub mod ruut_voice;
 mod sessions;
 mod user;
 

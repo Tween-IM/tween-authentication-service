@@ -131,6 +131,14 @@
         }
       ]
     },
+    "ruut_voice": {
+      "description": "Configuration for Ruut Voice phone verification by inbound call",
+      "allOf": [
+        {
+          "$ref": "#/definitions/RuutVoiceConfig"
+        }
+      ]
+    },
     "secrets": {
       "description": "Application secrets",
       "allOf": [
@@ -1733,6 +1741,49 @@
           "const": "sms"
         }
       ]
+    },
+    "RuutVoiceConfig": {
+      "description": "Configuration for Ruut Voice phone verification by inbound call.\n\nThe user proves a number by calling a Ruut number from it. Ruut matches\nthe caller ID, rejects the call before it is answered and notifies us.\nWhen this section is not configured, only SMS/WhatsApp codes are offered.",
+      "type": "object",
+      "properties": {
+        "base_url": {
+          "description": "Ruut Voice API base URL.",
+          "type": "string",
+          "default": "https://api.voice.ruut.chat/v2"
+        },
+        "account_sid": {
+          "description": "Account SID (`AC...`) used for HTTP Basic auth.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
+        "auth_token": {
+          "description": "Account auth token used for HTTP Basic auth.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "writeOnly": true
+        },
+        "service_sid": {
+          "description": "Verification service SID (`VA...`).",
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
+        "webhook_secret": {
+          "description": "Secret Ruut signs webhook deliveries with (`X-Ruut-Signature`).\n\nWithout it the webhook endpoint stays disabled and results are only\nlearned by polling Ruut.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "writeOnly": true
+        }
+      }
     },
     "SecretsConfig": {
       "description": "Application secrets",

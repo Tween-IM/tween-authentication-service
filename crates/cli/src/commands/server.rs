@@ -60,6 +60,7 @@ impl Options {
         let mut shutdown = LifecycleManager::new()?;
         let config = AppConfig::extract(figment).map_err(anyhow::Error::from_boxed)?;
         let convert_config = config.convert.clone();
+        let ruut_voice_config = config.ruut_voice.clone();
 
         info!(version = crate::VERSION, "Starting up");
 
@@ -257,6 +258,7 @@ impl Options {
                 trusted_proxies,
                 limiter,
                 convert: mas_tasks::convert::ConvertClient::new(&convert_config),
+                ruut_voice: mas_tasks::ruut_voice::RuutVoiceClient::new(&ruut_voice_config),
             };
             s.init_metrics();
             s.init_metadata_cache();

@@ -169,7 +169,7 @@ pub async fn submit_token_get(
     }
 }
 
-fn sha256(value: &str) -> Vec<u8> {
+pub(crate) fn sha256(value: &str) -> Vec<u8> {
     use sha2::{Digest, Sha256};
     Sha256::digest(value.as_bytes()).to_vec()
 }

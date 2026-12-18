@@ -64,6 +64,7 @@ mod health;
 mod identity;
 mod oauth2;
 pub mod passwords;
+mod phone_call;
 mod recovery;
 pub mod upstream_oauth2;
 mod views;
@@ -133,6 +134,7 @@ where
     S: Clone + Send + Sync + 'static,
     PgPool: FromRef<S>,
     mas_tasks::convert::ConvertClient: FromRef<S>,
+    mas_tasks::ruut_voice::RuutVoiceClient: FromRef<S>,
     Limiter: FromRef<S>,
     BoxClock: FromRequestParts<S>,
     BoxRng: FromRequestParts<S>,
@@ -149,6 +151,15 @@ where
         .route(
             "/_matrix/identity/api/v2/validate/msisdn/claim",
             post(identity::claim),
+        )
+        // Verification by calling a number instead of receiving a code.
+        .route(
+            "/_matrix/identity/api/v2/validate/msisdn/requestCall",
+            post(phone_call::request_call),
+        )
+        .route(
+            "/_matrix/identity/api/v2/validate/msisdn/callStatus",
+            post(phone_call::call_status),
         )
         .route(
             "/_matrix/identity/api/v1/validate/msisdn/requestToken",
@@ -192,6 +203,18 @@ where
     mas_tasks::convert::ConvertClient: FromRef<S>,
 {
     Router::new().route("/convert/webhook", post(convert::webhook))
+}
+
+/// Ruut Voice call-verification webhooks. Answers 503 until a signing secret
+/// is configured.
+pub fn ruut_voice_router<S>() -> Router<S>
+where
+    S: Clone + Send + Sync + 'static,
+    PgPool: FromRef<S>,
+    mas_tasks::ruut_voice::RuutVoiceClient: FromRef<S>,
+    BoxClock: FromRequestParts<S>,
+{
+    Router::new().route("/ruut-voice/webhook", post(phone_call::webhook))
 }
 
 pub fn graphql_router<S>(playground: bool, undocumented_oauth2_access: bool) -> Router<S>

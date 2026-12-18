@@ -24,6 +24,7 @@ mod oauth;
 mod passwords;
 mod policy;
 mod rate_limiting;
+mod ruut_voice;
 mod secrets;
 mod telemetry;
 mod templates;
@@ -49,6 +50,7 @@ pub use self::{
     },
     policy::PolicyConfig,
     rate_limiting::RateLimitingConfig,
+    ruut_voice::RuutVoiceConfig,
     secrets::SecretsConfig,
     telemetry::{
         MetricsConfig, MetricsExporterKind, Propagator, TelemetryConfig, TracingConfig,
@@ -97,6 +99,10 @@ pub struct RootConfig {
     /// Configuration for Convert transactional messaging
     #[serde(default, skip_serializing_if = "ConvertConfig::is_default")]
     pub convert: ConvertConfig,
+
+    /// Configuration for Ruut Voice phone verification by inbound call
+    #[serde(default, skip_serializing_if = "RuutVoiceConfig::is_default")]
+    pub ruut_voice: RuutVoiceConfig,
 
     /// Application secrets
     pub secrets: SecretsConfig,
@@ -155,6 +161,7 @@ impl ConfigurationSection for RootConfig {
         self.templates.validate(figment)?;
         self.email.validate(figment)?;
         self.convert.validate(figment)?;
+        self.ruut_voice.validate(figment)?;
         self.passwords.validate(figment)?;
         self.secrets.validate(figment)?;
         self.matrix.validate(figment)?;
@@ -189,6 +196,7 @@ impl RootConfig {
             templates: TemplatesConfig::default(),
             email: EmailConfig::default(),
             convert: ConvertConfig::default(),
+            ruut_voice: RuutVoiceConfig::default(),
             passwords: PasswordsConfig::default(),
             secrets: SecretsConfig::generate(&mut rng).await?,
             matrix: MatrixConfig::generate(&mut rng),
@@ -215,6 +223,7 @@ impl RootConfig {
             passwords: PasswordsConfig::default(),
             email: EmailConfig::default(),
             convert: ConvertConfig::default(),
+            ruut_voice: RuutVoiceConfig::default(),
             secrets: SecretsConfig::test(),
             matrix: MatrixConfig::test(),
             policy: PolicyConfig::default(),
@@ -247,6 +256,9 @@ pub struct AppConfig {
 
     #[serde(default)]
     pub convert: ConvertConfig,
+
+    #[serde(default)]
+    pub ruut_voice: RuutVoiceConfig,
 
     pub secrets: SecretsConfig,
 
@@ -287,6 +299,7 @@ impl ConfigurationSection for AppConfig {
         self.templates.validate(figment)?;
         self.email.validate(figment)?;
         self.convert.validate(figment)?;
+        self.ruut_voice.validate(figment)?;
         self.passwords.validate(figment)?;
         self.secrets.validate(figment)?;
         self.matrix.validate(figment)?;

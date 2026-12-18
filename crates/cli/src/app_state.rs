@@ -22,7 +22,7 @@ use mas_policy::{Policy, PolicyFactory};
 use mas_router::UrlBuilder;
 use mas_storage::{BoxRepository, BoxRepositoryFactory, RepositoryFactory};
 use mas_storage_pg::PgRepositoryFactory;
-use mas_tasks::convert::ConvertClient;
+use mas_tasks::{convert::ConvertClient, ruut_voice::RuutVoiceClient};
 use mas_templates::Templates;
 use opentelemetry::KeyValue;
 use rand::SeedableRng;
@@ -50,11 +50,18 @@ pub struct AppState {
     pub trusted_proxies: Vec<IpNetwork>,
     pub limiter: Limiter,
     pub convert: ConvertClient,
+    pub ruut_voice: RuutVoiceClient,
 }
 
 impl FromRef<AppState> for ConvertClient {
     fn from_ref(input: &AppState) -> Self {
         input.convert.clone()
+    }
+}
+
+impl FromRef<AppState> for RuutVoiceClient {
+    fn from_ref(input: &AppState) -> Self {
+        input.ruut_voice.clone()
     }
 }
 
